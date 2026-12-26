@@ -2,6 +2,8 @@
 
 use nalgebra::DVector;
 use serde::{Serialize, Deserialize};
+use crate::complex::check_points;
+use crate::error::{fail, TdaError};
 use std::collections::{HashMap, HashSet};
 
 /// Configuration for the Mapper algorithm.
@@ -20,7 +22,7 @@ impl Default for MapperConfig {
         MapperConfig {
             n_intervals: 10,
             overlap: 0.1,
-            n_clusters: 3,
+            n_clusters: 1,
         }
     }
 }
@@ -71,7 +73,7 @@ impl MapperGraph {
         if self.nodes.is_empty() { return true; }
         let adj = self.adjacency();
         let mut visited: HashSet<usize> = HashSet::new();
-        let mut stack = vec![0];
+        let mut stack = vec![self.nodes[0].id];
         while let Some(v) = stack.pop() {
             if visited.contains(&v) { continue; }
             visited.insert(v);
@@ -124,56 +126,68 @@ impl Mapper {
 
     /// Run the Mapper algorithm on the given data with a filter function.
     /// `filter_fn` maps each point to a scalar value.
-    pub fn run<F>(&self, points: &[DVector<f64>], filter_fn: F) -> MapperGraph
+    /// Cover the range of the filter with `n_intervals` intervals, neighbours
+    /// sharing the fraction `overlap`, and split the points of each interval
+    /// into `n_clusters` groups by k-means. k-means splits whether or not the
+    /// data has separate parts, so with more than one cluster the components of
+    /// the graph say little about the data.
+    pub fn run<F>(&self, points: &[DVector<f64>], filter_fn: F) -> Result<MapperGraph, TdaError>
     where
         F: Fn(&DVector<f64>) -> f64,
     {
+        check_points(points)?;
+        let MapperConfig {
+            n_intervals,
+            overlap,
+            n_clusters,
+        } = self.config;
+        if !(1..=1000).contains(&n_intervals) || !(0.0..1.0).contains(&overlap) || n_clusters == 0 {
+            return fail("need 1..=1000 intervals, overlap in [0, 1) and at least one cluster");
+        }
         let n = points.len();
         if n == 0 {
-            return MapperGraph { nodes: vec![], edges: vec![] };
+            return Ok(MapperGraph { nodes: vec![], edges: vec![] });
         }
 
         // Compute filter values
         let filter_values: Vec<f64> = points.iter().map(|p| filter_fn(p)).collect();
         let f_min = filter_values.iter().cloned().fold(f64::INFINITY, f64::min);
-        let f_max = filter_values.iter().cloned().fold(f64::INFINITY, f64::max);
+        let f_max = filter_values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        if filter_values.iter().any(|v| !v.is_finite()) || !(f_max - f_min).is_finite() {
+            return fail("filter values must be finite");
+        }
 
         if (f_max - f_min).abs() < 1e-14 {
             // All points have same filter value
-            return MapperGraph {
+            return Ok(MapperGraph {
                 nodes: vec![MapperNode {
                     id: 0,
                     points: (0..n).collect(),
                     cluster_center: compute_centroid(points, &(0..n).collect::<Vec<_>>()),
                 }],
                 edges: vec![],
-            };
+            });
         }
 
         // Create intervals with overlap
-        let interval_width = (f_max - f_min) / self.config.n_intervals as f64;
-        let overlap_width = interval_width * self.config.overlap;
-        let step = interval_width - overlap_width;
+        let range = f_max - f_min;
+        let width = range / (n_intervals as f64 - (n_intervals - 1) as f64 * overlap);
+        let step = width * (1.0 - overlap);
+        let slack = range * 1e-12;
+        let intervals: Vec<(f64, f64)> = (0..n_intervals)
+            .map(|i| {
+                let lo = f_min + i as f64 * step;
+                (lo, lo + width)
+            })
+            .collect();
 
-        let mut intervals: Vec<(f64, f64)> = Vec::new();
-        let mut t = f_min;
-        while t < f_max - 1e-14 {
-            let end = (t + interval_width).min(f_max);
-            intervals.push((t, end));
-            t += step;
-        }
-        if intervals.is_empty() {
-            intervals.push((f_min, f_max));
-        }
-
-        // For each interval, find points and cluster them
         let mut all_clusters: Vec<Vec<usize>> = Vec::new();
         let mut cluster_intervals: Vec<usize> = Vec::new(); // which interval each cluster belongs to
 
         for (interval_idx, (lo, hi)) in intervals.iter().enumerate() {
             let mut in_interval: Vec<usize> = Vec::new();
             for i in 0..n {
-                if filter_values[i] >= *lo - 1e-12 && filter_values[i] <= *hi + 1e-12 {
+                if filter_values[i] >= *lo - slack && filter_values[i] <= *hi + slack {
                     in_interval.push(i);
                 }
             }
@@ -215,11 +229,13 @@ impl Mapper {
             }
         }
 
+        let mut edge_set: Vec<(usize, usize)> = edge_set.into_iter().collect();
+        edge_set.sort_unstable();
         let edges: Vec<MapperEdge> = edge_set.iter()
             .map(|&(s, t)| MapperEdge { source: s, target: t })
             .collect();
 
-        MapperGraph { nodes, edges }
+        Ok(MapperGraph { nodes, edges })
     }
 }
 
@@ -319,7 +335,7 @@ mod tests {
             overlap: 0.2,
             n_clusters: 2,
         });
-        let graph = mapper.run(&points, |p| p[0]);
+        let graph = mapper.run(&points, |p| p[0]).unwrap();
         assert!(graph.n_nodes() > 0);
     }
 
@@ -327,7 +343,7 @@ mod tests {
     fn test_mapper_empty() {
         let points: Vec<DVector<f64>> = vec![];
         let mapper = Mapper::new(MapperConfig::default());
-        let graph = mapper.run(&points, |p| p[0]);
+        let graph = mapper.run(&points, |p| p[0]).unwrap();
         assert_eq!(graph.n_nodes(), 0);
     }
 
@@ -335,7 +351,7 @@ mod tests {
     fn test_mapper_single_point() {
         let points = vec![DVector::from_vec(vec![1.0, 2.0])];
         let mapper = Mapper::new(MapperConfig::default());
-        let graph = mapper.run(&points, |p| p[0]);
+        let graph = mapper.run(&points, |p| p[0]).unwrap();
         assert_eq!(graph.n_nodes(), 1);
     }
 
@@ -350,7 +366,7 @@ mod tests {
             overlap: 0.3,
             n_clusters: 2,
         });
-        let graph = mapper.run(&points, |p| p[0]);
+        let graph = mapper.run(&points, |p| p[0]).unwrap();
         // Should have at least some nodes
         assert!(graph.n_nodes() > 0);
     }
@@ -370,7 +386,7 @@ mod tests {
             overlap: 0.1,
             n_clusters: 2,
         });
-        let graph = mapper.run(&points, |p| p[0]);
+        let graph = mapper.run(&points, |p| p[0]).unwrap();
         assert!(graph.n_nodes() > 0);
     }
 

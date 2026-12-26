@@ -9,6 +9,13 @@
 #![deny(unsafe_code)]
 #![allow(clippy::needless_range_loop, clippy::redundant_closure, clippy::while_let_loop, clippy::collapsible_if, clippy::ptr_arg, clippy::new_without_default)]
 
+mod error;
+pub use error::TdaError;
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
+
 pub mod complex;
 pub mod persistence;
 pub mod distance;
@@ -22,6 +29,6 @@ pub use persistence::{Filtration, PersistenceDiagram, PersistencePair, compute_p
 pub use distance::{bottleneck_distance, wasserstein_distance};
 pub use landscape::{PersistenceLandscape, landscape_distance};
 pub use mapper::{Mapper, MapperGraph};
-pub use nerve::{verify_nerve_theorem, Cover, NerveVerification};
+pub use nerve::{nerve_of_cover, Cover, NerveVerification};
 pub use statistics::{bootstrap_persistence, confidence_set};
 

@@ -3,7 +3,8 @@
 use crate::complex::{SimplicialComplex, Simplex};
 use crate::mapper::MapperGraph;
 use serde::{Serialize, Deserialize};
-use std::collections::BTreeSet;
+use crate::error::TdaError;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A cover of a set: a collection of subsets whose union is the whole set.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,72 +31,34 @@ impl Cover {
         (0..self.n_points).all(|i| covered.contains(&i))
     }
 
-    /// Compute the nerve of this cover: a simplicial complex where a simplex
-    /// is included iff the corresponding sets have non-empty intersection.
-    pub fn nerve(&self) -> SimplicialComplex {
-        let n_sets = self.sets.len();
-        let sets_as_bt: Vec<BTreeSet<usize>> = self.sets.iter()
-            .map(|s| s.iter().copied().collect())
-            .collect();
-
+    /// The nerve: one vertex per set, and a simplex for every group of sets that
+    /// share a point. An error if a point is in more than `MAX_VERTICES` sets.
+    pub fn nerve(&self) -> Result<SimplicialComplex, TdaError> {
+        let mut holding: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for (i, set) in self.sets.iter().enumerate() {
+            for &p in set {
+                holding.entry(p).or_default().insert(i);
+            }
+        }
         let mut complex = SimplicialComplex::new();
-
-        // Vertices: each non-empty set
-        for i in 0..n_sets {
-            if !self.sets[i].is_empty() {
-                complex.add_simplex(&Simplex::vertex(i));
-            }
+        for sets in holding.into_values() {
+            complex.add_simplex(&Simplex(sets))?;
         }
-
-        // Edges: pairs with non-empty intersection
-        for i in 0..n_sets {
-            for j in (i + 1)..n_sets {
-                if !sets_as_bt[i].is_disjoint(&sets_as_bt[j]) {
-                    complex.add_simplex(&Simplex::edge(i, j));
-                }
-            }
-        }
-
-        // Higher simplices: all k-tuples with non-empty common intersection
-        for k in 3..=n_sets {
-            let mut found = false;
-            // Generate all k-combinations
-            let indices: Vec<usize> = (0..n_sets).collect();
-            for combo in indices.iter().combinations(k) {
-                let mut intersection = sets_as_bt[*combo[0]].clone();
-                for &idx in &combo[1..] {
-                    intersection = intersection.intersection(&sets_as_bt[*idx]).copied().collect();
-                }
-                if !intersection.is_empty() {
-                    let simplex = Simplex::new(combo.into_iter().copied());
-                    complex.add_simplex(&simplex);
-                    found = true;
-                }
-            }
-            if !found { break; }
-        }
-
-        complex
+        Ok(complex)
     }
 }
 
-/// Verify the nerve theorem for a given cover and Mapper graph.
-/// The nerve theorem states that if all sets and their intersections are
-/// contractible, then the nerve is homotopy equivalent to the union.
-pub fn verify_nerve_theorem(cover: &Cover) -> NerveVerification {
-    let nerve = cover.nerve();
-    let is_valid = cover.is_valid();
-
-    NerveVerification {
-        nerve,
-        cover_is_valid: is_valid,
-        // In general, we can't verify contractibility computationally,
-        // but we can check if the cover consists of convex-like sets
+/// The nerve of a cover, with whether the sets cover all the points. It does not
+/// check that intersections are contractible, which the nerve theorem needs;
+/// `contractibility_assumed` says so.
+pub fn nerve_of_cover(cover: &Cover) -> Result<NerveVerification, TdaError> {
+    Ok(NerveVerification {
+        nerve: cover.nerve()?,
+        cover_is_valid: cover.is_valid(),
         contractibility_assumed: true,
-    }
+    })
 }
 
-/// Result of nerve theorem verification.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NerveVerification {
     pub nerve: SimplicialComplex,
@@ -103,15 +66,12 @@ pub struct NerveVerification {
     pub contractibility_assumed: bool,
 }
 
-/// Build a cover from a Mapper graph.
 pub fn mapper_graph_to_cover(graph: &MapperGraph, n_points: usize) -> Cover {
     Cover::new(
         graph.nodes.iter().map(|n| n.points.clone()).collect(),
         n_points,
     )
 }
-
-use itertools::Itertools;
 
 #[cfg(test)]
 mod tests {
@@ -132,7 +92,7 @@ mod tests {
     #[test]
     fn test_nerve_basic() {
         let cover = Cover::new(vec![vec![0, 1], vec![1, 2]], 3);
-        let nerve = cover.nerve();
+        let nerve = cover.nerve().unwrap();
         // Sets 0 and 1 share point 1, so there's an edge
         assert!(nerve.contains(&Simplex::edge(0, 1)));
     }
@@ -140,7 +100,7 @@ mod tests {
     #[test]
     fn test_nerve_disjoint() {
         let cover = Cover::new(vec![vec![0], vec![1]], 2);
-        let nerve = cover.nerve();
+        let nerve = cover.nerve().unwrap();
         // Sets are disjoint, no edge
         assert!(!nerve.contains(&Simplex::edge(0, 1)));
     }
@@ -148,15 +108,15 @@ mod tests {
     #[test]
     fn test_nerve_triple_overlap() {
         let cover = Cover::new(vec![vec![0, 1, 2], vec![0, 1, 2], vec![0, 1, 2]], 3);
-        let nerve = cover.nerve();
+        let nerve = cover.nerve().unwrap();
         // All three sets overlap, so we get a triangle
         assert!(nerve.contains(&Simplex::new(vec![0, 1, 2])));
     }
 
     #[test]
-    fn test_verify_nerve_theorem() {
+    fn test_nerve_of_cover() {
         let cover = Cover::new(vec![vec![0, 1], vec![1, 2], vec![0, 2]], 3);
-        let verification = verify_nerve_theorem(&cover);
+        let verification = nerve_of_cover(&cover).unwrap();
         assert!(verification.cover_is_valid);
         assert!(verification.contractibility_assumed);
         assert!(verification.nerve.n_simplices() > 0);
@@ -174,7 +134,7 @@ mod tests {
         };
         let cover = mapper_graph_to_cover(&graph, 3);
         assert!(cover.is_valid());
-        let nerve = cover.nerve();
+        let nerve = cover.nerve().unwrap();
         // Sets share point 1, so there's an edge
         assert!(nerve.contains(&Simplex::edge(0, 1)));
     }
@@ -182,14 +142,14 @@ mod tests {
     #[test]
     fn test_nerve_empty_cover() {
         let cover = Cover::new(vec![], 0);
-        let nerve = cover.nerve();
+        let nerve = cover.nerve().unwrap();
         assert_eq!(nerve.n_simplices(), 0);
     }
 
     #[test]
     fn test_nerve_single_set() {
         let cover = Cover::new(vec![vec![0, 1, 2]], 3);
-        let nerve = cover.nerve();
+        let nerve = cover.nerve().unwrap();
         assert!(nerve.contains(&Simplex::vertex(0)));
         assert_eq!(nerve.simplices_of_dim(1).len(), 0);
     }
