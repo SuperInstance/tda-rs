@@ -138,7 +138,10 @@ mod tests {
 
     fn make_diagram(pairs: Vec<(f64, f64)>) -> PersistenceDiagram {
         PersistenceDiagram::new(
-            pairs.into_iter().map(|(b, d)| PersistencePair::new(0, b, d)).collect()
+            pairs
+                .into_iter()
+                .map(|(b, d)| PersistencePair::new(0, b, d))
+                .collect(),
         )
     }
 

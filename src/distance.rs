@@ -15,10 +15,7 @@ type Part = (Points, Points, Option<Vec<f64>>);
 
 /// For each dimension: the finite points of both diagrams, and the distances
 /// between their sorted essential births (`None` if the counts differ).
-fn split(
-    a: &PersistenceDiagram,
-    b: &PersistenceDiagram,
-) -> Option<Vec<Part>> {
+fn split(a: &PersistenceDiagram, b: &PersistenceDiagram) -> Option<Vec<Part>> {
     let ok = |p: &crate::persistence::PersistencePair| p.birth.is_finite() && p.death >= p.birth;
     if a.pairs.len() + b.pairs.len() > MAX_PAIRS || !a.pairs.iter().chain(&b.pairs).all(ok) {
         return None;
@@ -213,7 +210,10 @@ mod tests {
 
     fn make_diagram(pairs: Vec<(usize, f64, f64)>) -> PersistenceDiagram {
         PersistenceDiagram::new(
-            pairs.into_iter().map(|(d, b, dd)| PersistencePair::new(d, b, dd)).collect()
+            pairs
+                .into_iter()
+                .map(|(d, b, dd)| PersistencePair::new(d, b, dd))
+                .collect(),
         )
     }
 
@@ -273,5 +273,4 @@ mod tests {
         let d21 = bottleneck_distance(&dg2, &dg1);
         assert!((d12 - d21).abs() < 1e-10);
     }
-
 }

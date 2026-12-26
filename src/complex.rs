@@ -1,9 +1,9 @@
 //! Simplicial complexes: Vietoris-Rips, Čech, Alpha complexes, and Delaunay basics.
 
-use nalgebra::{DMatrix, DVector};
-use serde::{Serialize, Deserialize};
-use std::collections::{BTreeSet, HashMap};
 use crate::error::{fail, TdaError};
+use nalgebra::{DMatrix, DVector};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
 
 /// A simplex represented as a sorted set of vertex indices.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -24,7 +24,11 @@ impl Simplex {
 
     /// Dimension of the simplex (number of vertices - 1).
     pub fn dim(&self) -> usize {
-        if self.0.is_empty() { 0 } else { self.0.len() - 1 }
+        if self.0.is_empty() {
+            0
+        } else {
+            self.0.len() - 1
+        }
     }
 
     /// Vertices as a sorted vector.
@@ -80,7 +84,9 @@ impl SimplicialComplex {
     /// Add a simplex and all its faces.
     pub fn add_simplex(&mut self, simplex: &Simplex) -> Result<(), TdaError> {
         if simplex.0.len() > MAX_VERTICES || simplex.0.contains(&usize::MAX) {
-            return fail(format!("a simplex may have at most {MAX_VERTICES} vertices"));
+            return fail(format!(
+                "a simplex may have at most {MAX_VERTICES} vertices"
+            ));
         }
         let mut queue = vec![simplex.clone()];
         while let Some(current) = queue.pop() {
@@ -141,7 +147,9 @@ impl SimplicialComplex {
             None => Vec::new(),
         };
         let cols = self.simplices_of_dim(dim);
-        let row_idx: HashMap<_, _> = rows.iter().enumerate()
+        let row_idx: HashMap<_, _> = rows
+            .iter()
+            .enumerate()
             .map(|(i, s)| ((*s).clone(), i))
             .collect();
         let mut mat = DMatrix::zeros(rows.len(), cols.len());
@@ -218,7 +226,10 @@ fn expand(
             for v in s[s.len() - 1] + 1..n {
                 let mut t = s.clone();
                 t.push(v);
-                let faces_in = Simplex::new(t.clone()).faces().iter().all(|f| complex.contains(f));
+                let faces_in = Simplex::new(t.clone())
+                    .faces()
+                    .iter()
+                    .all(|f| complex.contains(f));
                 if faces_in && keep(&t) {
                     complex.add_simplex(&Simplex::new(t.clone()))?;
                     next.push(t);
@@ -241,7 +252,12 @@ pub struct VietorisRips {
 impl VietorisRips {
     pub fn new(points: Vec<DVector<f64>>, epsilon: f64, max_dim: usize) -> Self {
         let dists = pairwise_distances(&points);
-        VietorisRips { points, dists, epsilon, max_dim }
+        VietorisRips {
+            points,
+            dists,
+            epsilon,
+            max_dim,
+        }
     }
 
     /// All simplices up to `max_dim` whose vertices are pairwise within `epsilon`.
@@ -271,7 +287,11 @@ pub struct CechComplex {
 
 impl CechComplex {
     pub fn new(points: Vec<DVector<f64>>, epsilon: f64, max_dim: usize) -> Self {
-        CechComplex { points, epsilon, max_dim }
+        CechComplex {
+            points,
+            epsilon,
+            max_dim,
+        }
     }
 
     /// Build the Čech complex.
@@ -294,10 +314,17 @@ impl CechComplex {
 /// Radius of the smallest ball holding the points, by trying the circumcentre
 /// of every subset of them.
 fn enclosing_radius(points: &[DVector<f64>], ids: &[usize]) -> f64 {
-    let far = |c: &DVector<f64>| ids.iter().map(|&i| (&points[i] - c).norm()).fold(0.0, f64::max);
+    let far = |c: &DVector<f64>| {
+        ids.iter()
+            .map(|&i| (&points[i] - c).norm())
+            .fold(0.0, f64::max)
+    };
     let mut best = far(&points[ids[0]]);
     for mask in 1u32..(1 << ids.len()) {
-        let sub: Vec<usize> = (0..ids.len()).filter(|k| mask >> k & 1 == 1).map(|k| ids[k]).collect();
+        let sub: Vec<usize> = (0..ids.len())
+            .filter(|k| mask >> k & 1 == 1)
+            .map(|k| ids[k])
+            .collect();
         let base = &points[sub[0]];
         let edges: Vec<DVector<f64>> = sub[1..].iter().map(|&i| &points[i] - base).collect();
         let m = edges.len();
@@ -357,7 +384,7 @@ impl AlphaComplex {
             let (a, b, c) = (at(a), at(b), at(c));
             (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
         };
-        let dist2 = |a: usize, b: usize| (pts[a] .clone() - &pts[b]).norm_squared();
+        let dist2 = |a: usize, b: usize| (pts[a].clone() - &pts[b]).norm_squared();
         let scale2 = (0..n).map(|i| dist2(0, i)).fold(0.0, f64::max);
         let tol = 1e-10 * scale2;
 

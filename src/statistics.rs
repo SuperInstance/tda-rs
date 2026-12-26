@@ -1,11 +1,11 @@
 //! Statistical TDA: bootstrap for persistence diagrams, confidence sets.
 
+use crate::distance::bottleneck_distance;
 use crate::error::{fail, TdaError};
 use crate::persistence::{compute_persistent_homology, PersistenceDiagram};
-use crate::distance::bottleneck_distance;
 use nalgebra::DVector;
 use rand::Rng;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// Result of a bootstrap persistence analysis.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,7 +45,9 @@ pub fn bootstrap_persistence(
     let mut distances: Vec<f64> = Vec::new();
 
     for _ in 0..n_bootstrap {
-        let sample: Vec<DVector<f64>> = (0..n).map(|_| points[rng.gen_range(0..n)].clone()).collect();
+        let sample: Vec<DVector<f64>> = (0..n)
+            .map(|_| points[rng.gen_range(0..n)].clone())
+            .collect();
         let dg = compute_persistent_homology(&sample, max_dim)?;
         let dist = bottleneck_distance(&original_dg, &dg);
         if dist.is_nan() {
@@ -107,9 +109,9 @@ mod tests {
 
     #[test]
     fn test_bootstrap_persistence_basic() {
-        let points: Vec<DVector<f64>> = (0..4).map(|i| {
-            DVector::from_vec(vec![i as f64, 0.0])
-        }).collect();
+        let points: Vec<DVector<f64>> = (0..4)
+            .map(|i| DVector::from_vec(vec![i as f64, 0.0]))
+            .collect();
         let result = bootstrap_persistence(&points, 2, 1, 0.95).unwrap();
         assert_eq!(result.diagrams.len(), 2);
         assert!(result.mean_bottleneck >= 0.0);
@@ -126,9 +128,9 @@ mod tests {
 
     #[test]
     fn test_confidence_set() {
-        let points: Vec<DVector<f64>> = (0..4).map(|i| {
-            DVector::from_vec(vec![i as f64, 0.0])
-        }).collect();
+        let points: Vec<DVector<f64>> = (0..4)
+            .map(|i| DVector::from_vec(vec![i as f64, 0.0]))
+            .collect();
         let cs = confidence_set(&points, 1, 0.95, 2).unwrap();
         assert!(cs.radius >= 0.0);
         assert!((cs.level - 0.95).abs() < 1e-10);

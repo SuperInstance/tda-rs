@@ -7,7 +7,14 @@
 //! nerve theorem verification, and statistical TDA.
 
 #![deny(unsafe_code)]
-#![allow(clippy::needless_range_loop, clippy::redundant_closure, clippy::while_let_loop, clippy::collapsible_if, clippy::ptr_arg, clippy::new_without_default)]
+#![allow(
+    clippy::needless_range_loop,
+    clippy::redundant_closure,
+    clippy::while_let_loop,
+    clippy::collapsible_if,
+    clippy::ptr_arg,
+    clippy::new_without_default
+)]
 
 mod error;
 pub use error::TdaError;
@@ -17,18 +24,19 @@ pub use error::TdaError;
 pub struct ReadmeDoctests;
 
 pub mod complex;
-pub mod persistence;
 pub mod distance;
 pub mod landscape;
 pub mod mapper;
 pub mod nerve;
+pub mod persistence;
 pub mod statistics;
 
-pub use complex::{Simplex, SimplicialComplex, VietorisRips, AlphaComplex, CechComplex};
-pub use persistence::{Filtration, PersistenceDiagram, PersistencePair, compute_persistent_homology, betti_numbers};
+pub use complex::{AlphaComplex, CechComplex, Simplex, SimplicialComplex, VietorisRips};
 pub use distance::{bottleneck_distance, wasserstein_distance};
-pub use landscape::{PersistenceLandscape, landscape_distance};
+pub use landscape::{landscape_distance, PersistenceLandscape};
 pub use mapper::{Mapper, MapperGraph};
 pub use nerve::{nerve_of_cover, Cover, NerveVerification};
+pub use persistence::{
+    betti_numbers, compute_persistent_homology, Filtration, PersistenceDiagram, PersistencePair,
+};
 pub use statistics::{bootstrap_persistence, confidence_set};
-

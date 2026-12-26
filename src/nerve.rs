@@ -1,9 +1,9 @@
 //! Nerve theorem verification.
 
-use crate::complex::{SimplicialComplex, Simplex};
-use crate::mapper::MapperGraph;
-use serde::{Serialize, Deserialize};
+use crate::complex::{Simplex, SimplicialComplex};
 use crate::error::TdaError;
+use crate::mapper::MapperGraph;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A cover of a set: a collection of subsets whose union is the whole set.
@@ -124,13 +124,24 @@ mod tests {
 
     #[test]
     fn test_mapper_to_cover() {
-        use crate::mapper::{MapperNode, MapperEdge};
+        use crate::mapper::{MapperEdge, MapperNode};
         let graph = MapperGraph {
             nodes: vec![
-                MapperNode { id: 0, points: vec![0, 1], cluster_center: vec![0.0] },
-                MapperNode { id: 1, points: vec![1, 2], cluster_center: vec![1.0] },
+                MapperNode {
+                    id: 0,
+                    points: vec![0, 1],
+                    cluster_center: vec![0.0],
+                },
+                MapperNode {
+                    id: 1,
+                    points: vec![1, 2],
+                    cluster_center: vec![1.0],
+                },
             ],
-            edges: vec![MapperEdge { source: 0, target: 1 }],
+            edges: vec![MapperEdge {
+                source: 0,
+                target: 1,
+            }],
         };
         let cover = mapper_graph_to_cover(&graph, 3);
         assert!(cover.is_valid());

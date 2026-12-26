@@ -3,8 +3,8 @@
 use crate::complex::{check_points, pairwise_distances, Simplex, MAX_SIMPLICES, MAX_VERTICES};
 use crate::error::{fail, TdaError};
 use itertools::Itertools;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 
 /// A persistence pair: birth and death of a topological feature.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,7 +61,10 @@ impl PersistenceDiagram {
 
     /// Maximum persistence across all pairs.
     pub fn max_persistence(&self) -> f64 {
-        self.pairs.iter().map(|p| p.persistence()).fold(0.0f64, f64::max)
+        self.pairs
+            .iter()
+            .map(|p| p.persistence())
+            .fold(0.0f64, f64::max)
     }
 
     /// Total persistence (sum of all persistences).
@@ -147,7 +150,10 @@ impl Filtration {
         if self.steps.len() > MAX_SIMPLICES {
             return fail(format!("more than {MAX_SIMPLICES} simplices"));
         }
-        if self.steps.iter().any(|(v, s)| !v.is_finite() || s.0.is_empty() || s.0.len() > MAX_VERTICES)
+        if self
+            .steps
+            .iter()
+            .any(|(v, s)| !v.is_finite() || s.0.is_empty() || s.0.len() > MAX_VERTICES)
         {
             return fail("values must be finite and simplices small and not empty");
         }
@@ -228,7 +234,11 @@ pub fn compute_persistent_homology(
 /// Compute Betti numbers at a given filtration value.
 pub fn betti_numbers(diagram: &PersistenceDiagram, epsilon: f64) -> Vec<usize> {
     // Dimensions at or past MAX_VERTICES cannot come from this crate and are not counted.
-    let dims = diagram.pairs.iter().map(|p| p.dim).filter(|&d| d < MAX_VERTICES);
+    let dims = diagram
+        .pairs
+        .iter()
+        .map(|p| p.dim)
+        .filter(|&d| d < MAX_VERTICES);
     let max_dim = dims.max().unwrap_or(0);
     let mut betti = vec![0usize; max_dim + 1];
 
@@ -274,7 +284,10 @@ mod tests {
         assert_eq!(dg.len(), 3);
         assert_eq!(dg.pairs_of_dim(0).len(), 2);
         assert_eq!(dg.pairs_of_dim(1).len(), 1);
-        assert!((dg.max_persistence() - f64::INFINITY).abs() < 1e-10 || dg.max_persistence().is_infinite());
+        assert!(
+            (dg.max_persistence() - f64::INFINITY).abs() < 1e-10
+                || dg.max_persistence().is_infinite()
+        );
     }
 
     #[test]
@@ -356,7 +369,11 @@ mod tests {
         ];
         let dg = compute_persistent_homology(&points, 1).unwrap();
         // Three collinear points: H0 should have one essential feature
-        let h0_essential = dg.pairs_of_dim(0).iter().filter(|p| p.is_essential()).count();
+        let h0_essential = dg
+            .pairs_of_dim(0)
+            .iter()
+            .filter(|p| p.is_essential())
+            .count();
         assert_eq!(h0_essential, 1);
     }
 
