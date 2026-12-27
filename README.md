@@ -69,6 +69,11 @@ points for an alpha complex, 1,000 diagram points for a distance, 200 pairs for 
 landscape. In `compute_persistent_homology(points, d)`, `d` is the highest
 homology dimension. Distances compare points of the same dimension only.
 
+## Links
+
+- API docs: https://docs.rs/tda-rs
+- crates.io: https://crates.io/crates/tda-rs
+
 ## License
 
 MIT
