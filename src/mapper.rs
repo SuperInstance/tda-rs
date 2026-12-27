@@ -1,7 +1,9 @@
 //! Mapper algorithm: cluster-based simplification of high-dimensional data.
 
+use crate::complex::check_points;
+use crate::error::{fail, TdaError};
 use nalgebra::DVector;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 /// Configuration for the Mapper algorithm.
@@ -20,7 +22,7 @@ impl Default for MapperConfig {
         MapperConfig {
             n_intervals: 10,
             overlap: 0.1,
-            n_clusters: 3,
+            n_clusters: 1,
         }
     }
 }
@@ -68,12 +70,16 @@ impl MapperGraph {
 
     /// Check if the graph is connected.
     pub fn is_connected(&self) -> bool {
-        if self.nodes.is_empty() { return true; }
+        if self.nodes.is_empty() {
+            return true;
+        }
         let adj = self.adjacency();
         let mut visited: HashSet<usize> = HashSet::new();
-        let mut stack = vec![0];
+        let mut stack = vec![self.nodes[0].id];
         while let Some(v) = stack.pop() {
-            if visited.contains(&v) { continue; }
+            if visited.contains(&v) {
+                continue;
+            }
             visited.insert(v);
             if let Some(neighbors) = adj.get(&v) {
                 for &n in neighbors {
@@ -88,16 +94,22 @@ impl MapperGraph {
 
     /// Number of connected components.
     pub fn n_components(&self) -> usize {
-        if self.nodes.is_empty() { return 0; }
+        if self.nodes.is_empty() {
+            return 0;
+        }
         let adj = self.adjacency();
         let mut visited: HashSet<usize> = HashSet::new();
         let mut components = 0;
         for node in &self.nodes {
-            if visited.contains(&node.id) { continue; }
+            if visited.contains(&node.id) {
+                continue;
+            }
             components += 1;
             let mut stack = vec![node.id];
             while let Some(v) = stack.pop() {
-                if visited.contains(&v) { continue; }
+                if visited.contains(&v) {
+                    continue;
+                }
                 visited.insert(v);
                 if let Some(neighbors) = adj.get(&v) {
                     for &n in neighbors {
@@ -124,61 +136,81 @@ impl Mapper {
 
     /// Run the Mapper algorithm on the given data with a filter function.
     /// `filter_fn` maps each point to a scalar value.
-    pub fn run<F>(&self, points: &[DVector<f64>], filter_fn: F) -> MapperGraph
+    /// Cover the range of the filter with `n_intervals` intervals, neighbours
+    /// sharing the fraction `overlap`, and split the points of each interval
+    /// into `n_clusters` groups by k-means. k-means splits whether or not the
+    /// data has separate parts, so with more than one cluster the components of
+    /// the graph say little about the data.
+    pub fn run<F>(&self, points: &[DVector<f64>], filter_fn: F) -> Result<MapperGraph, TdaError>
     where
         F: Fn(&DVector<f64>) -> f64,
     {
+        check_points(points)?;
+        let MapperConfig {
+            n_intervals,
+            overlap,
+            n_clusters,
+        } = self.config;
+        if !(1..=1000).contains(&n_intervals) || !(0.0..1.0).contains(&overlap) || n_clusters == 0 {
+            return fail("need 1..=1000 intervals, overlap in [0, 1) and at least one cluster");
+        }
         let n = points.len();
         if n == 0 {
-            return MapperGraph { nodes: vec![], edges: vec![] };
+            return Ok(MapperGraph {
+                nodes: vec![],
+                edges: vec![],
+            });
         }
 
         // Compute filter values
         let filter_values: Vec<f64> = points.iter().map(|p| filter_fn(p)).collect();
         let f_min = filter_values.iter().cloned().fold(f64::INFINITY, f64::min);
-        let f_max = filter_values.iter().cloned().fold(f64::INFINITY, f64::max);
+        let f_max = filter_values
+            .iter()
+            .cloned()
+            .fold(f64::NEG_INFINITY, f64::max);
+        if filter_values.iter().any(|v| !v.is_finite()) || !(f_max - f_min).is_finite() {
+            return fail("filter values must be finite");
+        }
 
         if (f_max - f_min).abs() < 1e-14 {
             // All points have same filter value
-            return MapperGraph {
+            return Ok(MapperGraph {
                 nodes: vec![MapperNode {
                     id: 0,
                     points: (0..n).collect(),
                     cluster_center: compute_centroid(points, &(0..n).collect::<Vec<_>>()),
                 }],
                 edges: vec![],
-            };
+            });
         }
 
         // Create intervals with overlap
-        let interval_width = (f_max - f_min) / self.config.n_intervals as f64;
-        let overlap_width = interval_width * self.config.overlap;
-        let step = interval_width - overlap_width;
+        let range = f_max - f_min;
+        let width = range / (n_intervals as f64 - (n_intervals - 1) as f64 * overlap);
+        let step = width * (1.0 - overlap);
+        let slack = range * 1e-12;
+        let intervals: Vec<(f64, f64)> = (0..n_intervals)
+            .map(|i| {
+                let lo = f_min + i as f64 * step;
+                (lo, lo + width)
+            })
+            .collect();
 
-        let mut intervals: Vec<(f64, f64)> = Vec::new();
-        let mut t = f_min;
-        while t < f_max - 1e-14 {
-            let end = (t + interval_width).min(f_max);
-            intervals.push((t, end));
-            t += step;
-        }
-        if intervals.is_empty() {
-            intervals.push((f_min, f_max));
-        }
-
-        // For each interval, find points and cluster them
         let mut all_clusters: Vec<Vec<usize>> = Vec::new();
         let mut cluster_intervals: Vec<usize> = Vec::new(); // which interval each cluster belongs to
 
         for (interval_idx, (lo, hi)) in intervals.iter().enumerate() {
             let mut in_interval: Vec<usize> = Vec::new();
             for i in 0..n {
-                if filter_values[i] >= *lo - 1e-12 && filter_values[i] <= *hi + 1e-12 {
+                if filter_values[i] >= *lo - slack && filter_values[i] <= *hi + slack {
                     in_interval.push(i);
                 }
             }
 
-            if in_interval.is_empty() { continue; }
+            if in_interval.is_empty() {
+                continue;
+            }
 
             let clusters = cluster_points(points, &in_interval, self.config.n_clusters);
             for cluster in clusters {
@@ -215,11 +247,17 @@ impl Mapper {
             }
         }
 
-        let edges: Vec<MapperEdge> = edge_set.iter()
-            .map(|&(s, t)| MapperEdge { source: s, target: t })
+        let mut edge_set: Vec<(usize, usize)> = edge_set.into_iter().collect();
+        edge_set.sort_unstable();
+        let edges: Vec<MapperEdge> = edge_set
+            .iter()
+            .map(|&(s, t)| MapperEdge {
+                source: s,
+                target: t,
+            })
             .collect();
 
-        MapperGraph { nodes, edges }
+        Ok(MapperGraph { nodes, edges })
     }
 }
 
@@ -232,10 +270,8 @@ fn cluster_points(points: &[DVector<f64>], indices: &[usize], k: usize) -> Vec<V
     let dim = points[0].len();
 
     // Initialize centroids using first k points
-    let mut centroids: Vec<DVector<f64>> = indices.iter()
-        .take(k)
-        .map(|&i| points[i].clone())
-        .collect();
+    let mut centroids: Vec<DVector<f64>> =
+        indices.iter().take(k).map(|&i| points[i].clone()).collect();
 
     // If fewer unique starting points than k, reduce
     if centroids.len() < k {
@@ -264,11 +300,14 @@ fn cluster_points(points: &[DVector<f64>], indices: &[usize], k: usize) -> Vec<V
             }
         }
 
-        if !changed { break; }
+        if !changed {
+            break;
+        }
 
         // Update centroids
         for c in 0..k {
-            let members: Vec<usize> = indices.iter()
+            let members: Vec<usize> = indices
+                .iter()
                 .enumerate()
                 .filter(|(idx, _)| assignments[*idx] == c)
                 .map(|(_, &i)| i)
@@ -296,7 +335,9 @@ fn cluster_points(points: &[DVector<f64>], indices: &[usize], k: usize) -> Vec<V
 
 /// Compute centroid of a set of points.
 fn compute_centroid(points: &[DVector<f64>], indices: &[usize]) -> Vec<f64> {
-    if indices.is_empty() { return vec![]; }
+    if indices.is_empty() {
+        return vec![];
+    }
     let dim = points[0].len();
     let mut sum = DVector::zeros(dim);
     for &i in indices {
@@ -311,15 +352,15 @@ mod tests {
 
     #[test]
     fn test_mapper_basic() {
-        let points: Vec<DVector<f64>> = (0..20).map(|i| {
-            DVector::from_vec(vec![i as f64, (i as f64).sin()])
-        }).collect();
+        let points: Vec<DVector<f64>> = (0..20)
+            .map(|i| DVector::from_vec(vec![i as f64, (i as f64).sin()]))
+            .collect();
         let mapper = Mapper::new(MapperConfig {
             n_intervals: 3,
             overlap: 0.2,
             n_clusters: 2,
         });
-        let graph = mapper.run(&points, |p| p[0]);
+        let graph = mapper.run(&points, |p| p[0]).unwrap();
         assert!(graph.n_nodes() > 0);
     }
 
@@ -327,7 +368,7 @@ mod tests {
     fn test_mapper_empty() {
         let points: Vec<DVector<f64>> = vec![];
         let mapper = Mapper::new(MapperConfig::default());
-        let graph = mapper.run(&points, |p| p[0]);
+        let graph = mapper.run(&points, |p| p[0]).unwrap();
         assert_eq!(graph.n_nodes(), 0);
     }
 
@@ -335,22 +376,22 @@ mod tests {
     fn test_mapper_single_point() {
         let points = vec![DVector::from_vec(vec![1.0, 2.0])];
         let mapper = Mapper::new(MapperConfig::default());
-        let graph = mapper.run(&points, |p| p[0]);
+        let graph = mapper.run(&points, |p| p[0]).unwrap();
         assert_eq!(graph.n_nodes(), 1);
     }
 
     #[test]
     fn test_mapper_graph_connected() {
         // Points along a line should produce a connected graph
-        let points: Vec<DVector<f64>> = (0..50).map(|i| {
-            DVector::from_vec(vec![i as f64 / 50.0, 0.0])
-        }).collect();
+        let points: Vec<DVector<f64>> = (0..50)
+            .map(|i| DVector::from_vec(vec![i as f64 / 50.0, 0.0]))
+            .collect();
         let mapper = Mapper::new(MapperConfig {
             n_intervals: 5,
             overlap: 0.3,
             n_clusters: 2,
         });
-        let graph = mapper.run(&points, |p| p[0]);
+        let graph = mapper.run(&points, |p| p[0]).unwrap();
         // Should have at least some nodes
         assert!(graph.n_nodes() > 0);
     }
@@ -370,7 +411,7 @@ mod tests {
             overlap: 0.1,
             n_clusters: 2,
         });
-        let graph = mapper.run(&points, |p| p[0]);
+        let graph = mapper.run(&points, |p| p[0]).unwrap();
         assert!(graph.n_nodes() > 0);
     }
 
@@ -393,10 +434,21 @@ mod tests {
     fn test_mapper_n_components() {
         let graph = MapperGraph {
             nodes: vec![
-                MapperNode { id: 0, points: vec![0], cluster_center: vec![0.0] },
-                MapperNode { id: 1, points: vec![1], cluster_center: vec![1.0] },
+                MapperNode {
+                    id: 0,
+                    points: vec![0],
+                    cluster_center: vec![0.0],
+                },
+                MapperNode {
+                    id: 1,
+                    points: vec![1],
+                    cluster_center: vec![1.0],
+                },
             ],
-            edges: vec![MapperEdge { source: 0, target: 1 }],
+            edges: vec![MapperEdge {
+                source: 0,
+                target: 1,
+            }],
         };
         assert_eq!(graph.n_components(), 1);
         assert!(graph.is_connected());
@@ -406,8 +458,16 @@ mod tests {
     fn test_mapper_disconnected() {
         let graph = MapperGraph {
             nodes: vec![
-                MapperNode { id: 0, points: vec![0], cluster_center: vec![0.0] },
-                MapperNode { id: 1, points: vec![1], cluster_center: vec![1.0] },
+                MapperNode {
+                    id: 0,
+                    points: vec![0],
+                    cluster_center: vec![0.0],
+                },
+                MapperNode {
+                    id: 1,
+                    points: vec![1],
+                    cluster_center: vec![1.0],
+                },
             ],
             edges: vec![],
         };

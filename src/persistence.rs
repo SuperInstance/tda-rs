@@ -1,7 +1,10 @@
 //! Persistent homology: filtration, barcode computation, persistence diagrams, Betti numbers.
 
-use crate::complex::Simplex;
-use serde::{Serialize, Deserialize};
+use crate::complex::{check_points, pairwise_distances, Simplex, MAX_SIMPLICES, MAX_VERTICES};
+use crate::error::{fail, TdaError};
+use itertools::Itertools;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// A persistence pair: birth and death of a topological feature.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,7 +61,10 @@ impl PersistenceDiagram {
 
     /// Maximum persistence across all pairs.
     pub fn max_persistence(&self) -> f64 {
-        self.pairs.iter().map(|p| p.persistence()).fold(0.0f64, f64::max)
+        self.pairs
+            .iter()
+            .map(|p| p.persistence())
+            .fold(0.0f64, f64::max)
     }
 
     /// Total persistence (sum of all persistences).
@@ -85,8 +91,10 @@ impl Filtration {
 
     /// Sort the filtration by value.
     pub fn sort(&mut self) {
+        // Faces first: by value, then by dimension.
         self.steps.sort_by(|a, b| {
-            a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.dim().cmp(&b.1.dim()))
                 .then_with(|| a.1.cmp(&b.1))
         });
     }
@@ -95,142 +103,103 @@ impl Filtration {
         &self.steps
     }
 
-    /// Build a Vietoris-Rips filtration from point data.
+    /// The Vietoris-Rips filtration with simplices up to dimension
+    /// `max_dim + 1`, which is what homology up to dimension `max_dim` needs.
     pub fn vietoris_rips_filtration(
         points: &[nalgebra::DVector<f64>],
         max_dim: usize,
-    ) -> Self {
-        use crate::complex::pairwise_distances;
+    ) -> Result<Self, TdaError> {
+        check_points(points)?;
+        if max_dim + 1 >= MAX_VERTICES {
+            return fail(format!("max_dim must be below {}", MAX_VERTICES - 1));
+        }
         let dists = pairwise_distances(points);
         let n = points.len();
-
+        // Count the simplices before making them.
+        let mut count = 0usize;
+        let mut of_size = 1usize;
+        for k in 1..=(max_dim + 2).min(n) {
+            of_size = of_size.saturating_mul(n - k + 1) / k;
+            count = count.saturating_add(of_size);
+        }
+        if count > MAX_SIMPLICES {
+            return fail(format!(
+                "{n} points at this max_dim need more than {MAX_SIMPLICES} simplices"
+            ));
+        }
         let mut filt = Filtration::new();
-
-        // Add vertices at 0
-        for i in 0..n {
-            filt.add(0.0, Simplex::vertex(i));
-        }
-
-        // Add edges at their distance
-        for i in 0..n {
-            for j in (i + 1)..n {
-                filt.add(dists[(i, j)], Simplex::edge(i, j));
-            }
-        }
-
-        // Add higher simplices at the max edge distance (Vietoris-Rips convention)
-        if max_dim >= 2 {
-            use itertools::Itertools;
-            for combo in (0..n).combinations(max_dim + 1) {
-                let mut max_d = 0.0f64;
-                for (ii, &a) in combo.iter().enumerate() {
-                    for &b in combo.iter().skip(ii + 1) {
-                        max_d = max_d.max(dists[(a, b)]);
+        for size in 1..=(max_dim + 2).min(n) {
+            for combo in (0..n).combinations(size) {
+                let mut value = 0.0f64;
+                for (i, &a) in combo.iter().enumerate() {
+                    for &b in &combo[i + 1..] {
+                        value = value.max(dists[(a, b)]);
                     }
                 }
-                let simplex = Simplex::new(combo);
-                filt.add(max_d, simplex);
+                filt.add(value, Simplex::new(combo));
             }
         }
-
         filt.sort();
-        filt
+        Ok(filt)
     }
 
-    /// Compute persistent homology from this filtration using the matrix reduction algorithm.
-    pub fn compute_persistence(&self) -> PersistenceDiagram {
-        let n = self.steps.len();
-        if n == 0 {
-            return PersistenceDiagram::new(vec![]);
+    /// Persistence pairs over Z2, leaving out pairs that die when they are born.
+    ///
+    /// Each simplex needs all its faces, at values no larger than its own.
+    pub fn compute_persistence(&self) -> Result<PersistenceDiagram, TdaError> {
+        if self.steps.len() > MAX_SIMPLICES {
+            return fail(format!("more than {MAX_SIMPLICES} simplices"));
         }
-
-        // Build boundary matrix (mod 2)
-        let mut boundary: Vec<Vec<usize>> = vec![vec![]; n];
-        let simplex_index: std::collections::HashMap<Simplex, usize> = self.steps
+        if self
+            .steps
             .iter()
-            .enumerate()
-            .map(|(i, (_, s))| (s.clone(), i))
-            .collect();
-
-        for (j, (_, simplex)) in self.steps.iter().enumerate() {
+            .any(|(v, s)| !v.is_finite() || s.0.is_empty() || s.0.len() > MAX_VERTICES)
+        {
+            return fail("values must be finite and simplices small and not empty");
+        }
+        let mut sorted = self.clone();
+        sorted.sort();
+        let steps = &sorted.steps;
+        let n = steps.len();
+        let mut index = HashMap::new();
+        let mut columns: Vec<Vec<usize>> = Vec::with_capacity(n);
+        // owner[r] is the reduced column whose lowest entry is r.
+        let mut owner: Vec<Option<usize>> = vec![None; n];
+        let mut pairs = Vec::new();
+        for (j, (value, simplex)) in steps.iter().enumerate() {
+            let mut column = Vec::new();
             for face in simplex.faces() {
-                if let Some(&i) = simplex_index.get(&face) {
-                    boundary[j].push(i);
+                match index.get(&face) {
+                    Some(&i) => column.push(i),
+                    None => return fail("a face is missing or comes after its simplex"),
                 }
             }
-            boundary[j].sort();
-        }
-
-        // Standard reduction algorithm
-        let mut low: Vec<Option<usize>> = vec![None; n];
-        for j in 0..n {
-            if !boundary[j].is_empty() {
-                low[j] = Some(*boundary[j].last().unwrap());
+            if index.insert(simplex.clone(), j).is_some() {
+                return fail("a simplex is listed twice");
             }
-        }
-
-        let mut reduced_low = low.clone();
-        let mut reduced_boundary = boundary.clone();
-
-        for j in 0..n {
-            loop {
-                let l = match reduced_low[j] {
-                    Some(l) => l,
-                    None => break,
-                };
-                // Find the earliest column with the same low
-                let mut found = false;
-                for k in 0..j {
-                    if reduced_low[k] == Some(l) {
-                        // Add column k to column j (symmetric difference)
-                        reduced_boundary[j] = symmetric_difference(
-                            &reduced_boundary[j], &reduced_boundary[k]
-                        );
-                        if reduced_boundary[j].is_empty() {
-                            reduced_low[j] = None;
-                        } else {
-                            reduced_boundary[j].sort();
-                            reduced_low[j] = Some(*reduced_boundary[j].last().unwrap());
-                        }
-                        found = true;
-                        break;
+            column.sort_unstable();
+            while let Some(&low) = column.last() {
+                let Some(k) = owner[low] else {
+                    owner[low] = Some(j);
+                    let (birth, born) = &steps[low];
+                    if value > birth {
+                        pairs.push(PersistencePair::new(born.dim(), *birth, *value));
                     }
-                }
-                if !found {
                     break;
-                }
+                };
+                column = symmetric_difference(&column, &columns[k]);
+            }
+            columns.push(column);
+        }
+        for (j, (birth, simplex)) in steps.iter().enumerate() {
+            if columns[j].is_empty() && owner[j].is_none() {
+                pairs.push(PersistencePair::new(simplex.dim(), *birth, f64::INFINITY));
             }
         }
-
-        // Extract persistence pairs
-        let mut paired: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        let mut pairs: Vec<PersistencePair> = Vec::new();
-
-        for j in 0..n {
-            if let Some(l) = reduced_low[j] {
-                paired.insert(l);
-                paired.insert(j);
-                let birth_val = self.steps[l].0;
-                let death_val = self.steps[j].0;
-                let dim = self.steps[l].1.dim();
-                pairs.push(PersistencePair::new(dim, birth_val, death_val));
-            }
-        }
-
-        // Unpaired columns are essential (infinite persistence)
-        for j in 0..n {
-            if !paired.contains(&j) {
-                let birth_val = self.steps[j].0;
-                let dim = self.steps[j].1.dim();
-                pairs.push(PersistencePair::new(dim, birth_val, f64::INFINITY));
-            }
-        }
-
-        PersistenceDiagram::new(pairs)
+        Ok(PersistenceDiagram::new(pairs))
     }
 }
 
-/// Symmetric difference of two sorted vectors.
 fn symmetric_difference(a: &[usize], b: &[usize]) -> Vec<usize> {
     let mut result = Vec::new();
     let (mut i, mut j) = (0, 0);
@@ -246,29 +215,31 @@ fn symmetric_difference(a: &[usize], b: &[usize]) -> Vec<usize> {
             j += 1;
         }
     }
-    while i < a.len() {
-        result.push(a[i]);
-        i += 1;
-    }
-    while j < b.len() {
-        result.push(b[j]);
-        j += 1;
-    }
+    result.extend_from_slice(&a[i..]);
+    result.extend_from_slice(&b[j..]);
     result
 }
 
-/// Compute persistent homology from a simplicial complex at a given scale.
+/// Persistent homology of the Vietoris-Rips filtration in dimensions 0 to `max_dim`.
 pub fn compute_persistent_homology(
     points: &[nalgebra::DVector<f64>],
     max_dim: usize,
-) -> PersistenceDiagram {
-    let filt = Filtration::vietoris_rips_filtration(points, max_dim);
-    filt.compute_persistence()
+) -> Result<PersistenceDiagram, TdaError> {
+    let filt = Filtration::vietoris_rips_filtration(points, max_dim)?;
+    let mut diagram = filt.compute_persistence()?;
+    diagram.pairs.retain(|p| p.dim <= max_dim);
+    Ok(diagram)
 }
 
 /// Compute Betti numbers at a given filtration value.
 pub fn betti_numbers(diagram: &PersistenceDiagram, epsilon: f64) -> Vec<usize> {
-    let max_dim = diagram.pairs.iter().map(|p| p.dim).max().unwrap_or(0);
+    // Dimensions at or past MAX_VERTICES cannot come from this crate and are not counted.
+    let dims = diagram
+        .pairs
+        .iter()
+        .map(|p| p.dim)
+        .filter(|&d| d < MAX_VERTICES);
+    let max_dim = dims.max().unwrap_or(0);
     let mut betti = vec![0usize; max_dim + 1];
 
     for pair in &diagram.pairs {
@@ -313,7 +284,10 @@ mod tests {
         assert_eq!(dg.len(), 3);
         assert_eq!(dg.pairs_of_dim(0).len(), 2);
         assert_eq!(dg.pairs_of_dim(1).len(), 1);
-        assert!((dg.max_persistence() - f64::INFINITY).abs() < 1e-10 || dg.max_persistence().is_infinite());
+        assert!(
+            (dg.max_persistence() - f64::INFINITY).abs() < 1e-10
+                || dg.max_persistence().is_infinite()
+        );
     }
 
     #[test]
@@ -329,8 +303,8 @@ mod tests {
     #[test]
     fn test_filtration_single_point() {
         let points = vec![DVector::from_vec(vec![0.0, 0.0])];
-        let filt = Filtration::vietoris_rips_filtration(&points, 2);
-        let dg = filt.compute_persistence();
+        let filt = Filtration::vietoris_rips_filtration(&points, 2).unwrap();
+        let dg = filt.compute_persistence().unwrap();
         // One vertex → one essential H0 feature
         assert_eq!(dg.pairs.len(), 1);
         assert_eq!(dg.pairs[0].dim, 0);
@@ -343,8 +317,8 @@ mod tests {
             DVector::from_vec(vec![0.0, 0.0]),
             DVector::from_vec(vec![1.0, 0.0]),
         ];
-        let filt = Filtration::vietoris_rips_filtration(&points, 1);
-        let dg = filt.compute_persistence();
+        let filt = Filtration::vietoris_rips_filtration(&points, 1).unwrap();
+        let dg = filt.compute_persistence().unwrap();
         // Two vertices, one edge → one H0 essential pair, one H0 born-and-dies
         assert!(dg.pairs.iter().any(|p| p.dim == 0 && p.is_essential()));
     }
@@ -352,7 +326,7 @@ mod tests {
     #[test]
     fn test_betti_numbers_single_point() {
         let points = vec![DVector::from_vec(vec![0.0, 0.0])];
-        let dg = compute_persistent_homology(&points, 2);
+        let dg = compute_persistent_homology(&points, 2).unwrap();
         let bn = betti_numbers(&dg, 0.0);
         assert_eq!(bn[0], 1); // One connected component
     }
@@ -364,7 +338,7 @@ mod tests {
             DVector::from_vec(vec![1.0, 0.0]),
             DVector::from_vec(vec![0.0, 1.0]),
         ];
-        let dg = compute_persistent_homology(&points, 1);
+        let dg = compute_persistent_homology(&points, 1).unwrap();
         // At large epsilon, should have beta0 >= 1
         let bn = betti_numbers(&dg, 2.0);
         assert!(bn[0] >= 1);
@@ -393,9 +367,13 @@ mod tests {
             DVector::from_vec(vec![1.0]),
             DVector::from_vec(vec![2.0]),
         ];
-        let dg = compute_persistent_homology(&points, 1);
+        let dg = compute_persistent_homology(&points, 1).unwrap();
         // Three collinear points: H0 should have one essential feature
-        let h0_essential = dg.pairs_of_dim(0).iter().filter(|p| p.is_essential()).count();
+        let h0_essential = dg
+            .pairs_of_dim(0)
+            .iter()
+            .filter(|p| p.is_essential())
+            .count();
         assert_eq!(h0_essential, 1);
     }
 
