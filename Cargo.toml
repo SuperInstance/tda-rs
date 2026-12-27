@@ -8,6 +8,11 @@ description = "Topological Data Analysis in Rust — persistent homology, simpli
 
 exclude = ["AGENT.md", "memory/"]
 
+homepage = "https://github.com/SuperInstance/tda-rs"
+documentation = "https://docs.rs/tda-rs"
+readme = "README.md"
+keywords = ["tda", "math", "algorithms"]
+categories = ["mathematics", "algorithms"]
 [dependencies]
 nalgebra = "0.33"
 serde = { version = "1", features = ["derive"] }
